@@ -274,14 +274,28 @@ const EventTicket = () => {
           <div className="space-y-4">
             {bookings.map((booking) => {
               const event = booking.eventId;
+              const snapshot = booking?.eventSnapshot || {};
+              const resolvedEvent = {
+                title: event?.title || booking?.eventTitle || snapshot?.title || "Event",
+                posterImage: event?.posterImage || snapshot?.posterImage || "",
+                startDate: event?.startDate || snapshot?.startDate || null,
+                endDate: event?.endDate || snapshot?.endDate || null,
+                startTime: event?.startTime || snapshot?.startTime || "",
+                location: {
+                  venueName: event?.location?.venueName || snapshot?.venueName || "",
+                  city: event?.location?.city || snapshot?.city || "",
+                  address: event?.location?.address || snapshot?.address || "",
+                },
+              };
+              const isEventDeleted = typeof booking?.isEventDeleted === "boolean" ? booking.isEventDeleted : !event;
               const status = getStatusStyle(booking.paymentStatus);
               const StatusIcon = status.icon;
               const isPass = booking.bookingType === "pass";
               const isMultiDayEvent =
-                event?.startDate &&
-                event?.endDate &&
-                new Date(event.endDate).toDateString() !==
-                  new Date(event.startDate).toDateString();
+                resolvedEvent?.startDate &&
+                resolvedEvent?.endDate &&
+                new Date(resolvedEvent.endDate).toDateString() !==
+                  new Date(resolvedEvent.startDate).toDateString();
               const passPerks = booking?.passPerks || {};
 
               return (
@@ -293,10 +307,10 @@ const EventTicket = () => {
                   <div className="flex gap-4 p-4">
                     {/* Event Image */}
                     <div className="relative w-24 h-24 flex-shrink-0 rounded-xl overflow-hidden">
-                      {event?.posterImage ? (
+                      {resolvedEvent.posterImage ? (
                         <Image
-                          src={event.posterImage}
-                          alt={event.title}
+                          src={resolvedEvent.posterImage}
+                          alt={resolvedEvent.title}
                           fill
                           className="object-cover"
                         />
@@ -311,8 +325,13 @@ const EventTicket = () => {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <h3 className="text-white font-semibold text-base line-clamp-1">
-                          {event?.title || "Event"}
+                          {resolvedEvent.title}
                         </h3>
+                        {isEventDeleted && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-gray-700/70 text-gray-300 text-[10px] font-medium flex-shrink-0">
+                            Ended
+                          </span>
+                        )}
                         {isPass && (
                           <span className="px-1.5 py-0.5 rounded-md bg-gradient-to-r from-pink-500/30 to-purple-600/30 border border-pink-400/50 text-pink-200 text-[10px] font-bold uppercase tracking-wider flex-shrink-0">
                             Pass
@@ -324,19 +343,19 @@ const EventTicket = () => {
                         <FaCalendarAlt className="text-pink-400" />
                         {isPass && isMultiDayEvent ? (
                           <span>
-                            {formatDate(event?.startDate)} →{" "}
-                            {formatDate(event?.endDate)}
+                            {formatDate(resolvedEvent?.startDate)} →{" "}
+                            {formatDate(resolvedEvent?.endDate)}
                           </span>
                         ) : (
                           <>
                             <span>
                               {formatDate(
-                                booking.attendanceDate || event?.startDate
+                                booking.attendanceDate || resolvedEvent?.startDate
                               )}
                             </span>
                             {(() => {
                               const dayBadge = getDayBadge(
-                                event,
+                                resolvedEvent,
                                 booking.attendanceDate
                               );
                               if (!dayBadge) return null;
@@ -354,7 +373,7 @@ const EventTicket = () => {
                       <div className="flex items-center gap-2 text-gray-400 text-xs mt-1">
                         <FaMapMarkerAlt className="text-pink-400" />
                         <span className="line-clamp-1">
-                          {event?.location?.venueName}
+                          {resolvedEvent?.location?.venueName}
                         </span>
                       </div>
 
@@ -511,7 +530,20 @@ const ETicketModal = ({
   getDayBadge,
   getPassDays,
 }) => {
-  const event = booking.eventId;
+  const rawEvent = booking.eventId;
+  const snapshot = booking?.eventSnapshot || {};
+  const event = {
+    title: rawEvent?.title || booking?.eventTitle || snapshot?.title || "Event",
+    posterImage: rawEvent?.posterImage || snapshot?.posterImage || "",
+    startDate: rawEvent?.startDate || snapshot?.startDate || null,
+    endDate: rawEvent?.endDate || snapshot?.endDate || null,
+    startTime: rawEvent?.startTime || snapshot?.startTime || "",
+    location: {
+      venueName: rawEvent?.location?.venueName || snapshot?.venueName || "",
+      city: rawEvent?.location?.city || snapshot?.city || "",
+      address: rawEvent?.location?.address || snapshot?.address || "",
+    },
+  };
   const eTicket = booking.eTicket;
   const isPass = booking.bookingType === "pass";
   const isMultiDayEvent =

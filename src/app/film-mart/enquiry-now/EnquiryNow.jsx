@@ -52,11 +52,15 @@ const EnquiryNow = () => {
 
   const onSubmit = async (values) => {
     try {
+      const resolvedVendorId =
+        typeof movie?.vendorId === "object"
+          ? movie?.vendorId?._id
+          : movie?.vendorId;
       const payload = {
         ...values,
         ...(movieId ? { movieId } : {}),
         ...(movie?.title ? { movieTitle: movie.title } : {}),
-        ...(movie?.vendorId ? { vendorId: movie.vendorId } : {}),
+        ...(resolvedVendorId ? { vendorId: resolvedVendorId } : {}),
       };
       await createEnquiry(payload).unwrap();
       showMessage("Enquiry submitted successfully!", "success");
