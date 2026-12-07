@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import EnquiryNow from "./EnquiryNow";
 
 // ✅ Correct way to add Meta Title
@@ -9,9 +10,9 @@ export const metadata = {
 
 const EnquiryNowPage = () => {
   return (
-    <>
+    <Suspense fallback={<div className="py-10 text-center text-gray-400">Loading...</div>}>
       <EnquiryNow />
-    </>
+    </Suspense>
   );
 };
 

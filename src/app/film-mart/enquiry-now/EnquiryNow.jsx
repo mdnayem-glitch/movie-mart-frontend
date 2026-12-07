@@ -2,12 +2,13 @@
 
 import { useState } from "react";
 import Button from "@/app/components/Button";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { FaArrowLeft } from "react-icons/fa";
 import { useForm } from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
 import * as yup from "yup";
 import { useCreateEnquiryMutation } from "../../../../store/enquiryApi";
+import { useGetMovieByIdQuery } from "../../../../store/moviesApi";
 
 // Validation schema
 const schema = yup.object().shape({
@@ -20,11 +21,14 @@ const schema = yup.object().shape({
 
 const EnquiryNow = () => {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const movieId = searchParams.get("movie") || "";
 
   const [toastMessage, setToastMessage] = useState(null);
   const [toastVariant, setToastVariant] = useState("success");
   const [showToast, setShowToast] = useState(false);
 
+  const { data: movie } = useGetMovieByIdQuery(movieId, { skip: !movieId });
   const [createEnquiry, { isLoading }] = useCreateEnquiryMutation();
 
   const {
@@ -48,7 +52,13 @@ const EnquiryNow = () => {
 
   const onSubmit = async (values) => {
     try {
-      await createEnquiry(values).unwrap();
+      const payload = {
+        ...values,
+        ...(movieId ? { movieId } : {}),
+        ...(movie?.title ? { movieTitle: movie.title } : {}),
+        ...(movie?.vendorId ? { vendorId: movie.vendorId } : {}),
+      };
+      await createEnquiry(payload).unwrap();
       showMessage("Enquiry submitted successfully!", "success");
 
       reset();
@@ -73,7 +83,14 @@ const EnquiryNow = () => {
           >
             <FaArrowLeft />
           </button>
-          <h1 className="text-lg font-semibold">Enquiry Now</h1>
+          <div>
+            <h1 className="text-lg font-semibold">Enquiry Now</h1>
+            {movie?.title && (
+              <p className="text-xs text-pink-400 font-medium mt-0.5">
+                Film Trade: {movie.title}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Form */}
