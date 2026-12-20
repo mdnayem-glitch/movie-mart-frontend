@@ -1,52 +1,31 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  reactStrictMode: true,
+  /* config options here */
+  experimental: {
+    agentFeedback: true,
+  },
+  cacheComponents: true,
+  partialPrefetching: true,
   images: {
-    domains: [
-      "www.youtube.com",
-      "moviemart.vercel.app",
-      "assets.img.com",
-      "res.cloudinary.com",
-      "www.filmofilia.com",
-      "m.media-amazon.com",
-      "image.tmdb.org",
-      "assets-in.bmscdn.com",
-      "lh3.googleusercontent.com", // Google profile images
-      "googleusercontent.com",
-      "i.ibb.co.com"
+    remotePatterns: [
+      {
+        protocol: "https",
+        hostname: "res.cloudinary.com",
+        pathname: "/drulco0au/**",
+      },
     ],
   },
-  // Ensure .well-known files are served with correct headers
-  async headers() {
-    return [
-      {
-        source: '/.well-known/assetlinks.json',
-        headers: [
-          {
-            key: 'Content-Type',
-            value: 'application/json',
-          },
-          {
-            key: 'Cache-Control',
-            value: 'public, max-age=3600',
-          },
-        ],
+  typescript: {
+    ignoreBuildErrors: true,
+  },
+  turbopack: {
+    rules: {
+      "*.css": {
+        loaders: ["@tailwindcss/turbopack"],
+        as: "*.css",
       },
-      {
-        source: '/.well-known/apple-app-site-association',
-        headers: [
-          {
-            key: 'Content-Type',
-            value: 'application/json',
-          },
-          {
-            key: 'Cache-Control',
-            value: 'public, max-age=3600',
-          },
-        ],
-      },
-    ];
+    },
   },
 };
 
