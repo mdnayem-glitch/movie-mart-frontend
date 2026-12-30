@@ -16,7 +16,6 @@ const saveFile = (href: string, filename: string, newTab = false) => {
   const link = document.createElement("a");
   link.href = href;
   link.download = filename;
-  // A new tab keeps the player open if the server returns an error page.
   if (newTab) {
     link.target = "_blank";
     link.rel = "noopener";
@@ -26,45 +25,86 @@ const saveFile = (href: string, filename: string, newTab = false) => {
   link.remove();
 };
 
-const DownloadButton = ({ movie }: { movie: IWatchVideo }) => {
+const DownloadButton = ({
+  movie,
+  hasAccess = false,
+  userId,
+  episodeDownloadUrl,
+  episodeVideoUrl,
+}: {
+  movie: IWatchVideo;
+  hasAccess?: boolean;
+  userId?: string;
+  episodeDownloadUrl?: string | null;
+  episodeVideoUrl?: string | null;
+}) => {
   const isLoggedIn = useIsLoggedIn();
   const [getStream] = useLazyGetSecureVideoStreamQuery();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
+  const canDownload = Boolean(
+    movie.isFree || hasAccess || movie.canWatch || movie.hasPurchased,
+  );
+
   const download = async () => {
     setMessage("");
     if (!isLoggedIn) return setMessage("Please login first");
-    if (!movie.isFree)
-      return setMessage("Download is not available for paid videos yet.");
+    if (!canDownload) {
+      return setMessage("Please purchase this video before downloading.");
+    }
 
     setBusy(true);
     try {
-      // Movie file, else first episode, else the stream API. Never the trailer.
-      const src =
-        movie.videoUrl ||
-        movie.seasons?.flatMap((s) => s.episodes ?? []).find((e) => e.videoUrl)
-          ?.videoUrl ||
-        (await getStream({ videoId: movie._id }).unwrap());
-
-      if (!src) return setMessage("No video file link came from the server.");
-
       const name =
         movie.title.replace(/[^\w-]+/g, "_").slice(0, 100) || "video";
 
-      // Cloudflare Stream: MP4 downloads must be enabled for the video.
-      const cf = src.match(CLOUDFLARE);
-      if (cf) {
+      // Direct Cloudflare download URL returned by backend when authorized
+      const directDownload = episodeDownloadUrl || movie.downloadUrl;
+      if (directDownload) {
+        const sep = directDownload.includes("?") ? "&" : "?";
         saveFile(
-          `${cf[1]}/${cf[2]}/downloads/default.mp4?filename=${name}`,
+          `${directDownload}${sep}filename=${encodeURIComponent(name)}`,
           `${name}.mp4`,
           true,
         );
         return;
       }
 
-      if (/youtube\.com|youtu\.be|vimeo\.com|\.m3u8/i.test(src))
-        return setMessage("This is a streaming link, not a video file.");
+      // Otherwise resolve from episode URL, movie URL, or secure stream endpoint (never trailer)
+      let src = episodeVideoUrl || movie.videoUrl || "";
+      if (!src) {
+        const streamResp = await getStream({
+          videoId: movie._id,
+          userId: userId || undefined,
+        }).unwrap();
+        if (streamResp.downloadUrl) {
+          const sep = streamResp.downloadUrl.includes("?") ? "&" : "?";
+          saveFile(
+            `${streamResp.downloadUrl}${sep}filename=${encodeURIComponent(name)}`,
+            `${name}.mp4`,
+            true,
+          );
+          return;
+        }
+        src = streamResp.streamUrl || "";
+      }
+
+      if (!src) return setMessage("No video file link came from the server.");
+
+      const cf = src.match(CLOUDFLARE);
+      if (cf) {
+        saveFile(
+          `${cf[1]}/${cf[2]}/downloads/default.mp4?filename=${encodeURIComponent(name)}`,
+          `${name}.mp4`,
+          true,
+        );
+        return;
+      }
+
+      if (/youtube\.com|youtu\.be|vimeo\.com|\.m3u8/i.test(src)) {
+        return setMessage("This is a streaming link, not a downloadable file.");
+      }
 
       if (src.includes("res.cloudinary.com") && src.includes("/upload/")) {
         saveFile(

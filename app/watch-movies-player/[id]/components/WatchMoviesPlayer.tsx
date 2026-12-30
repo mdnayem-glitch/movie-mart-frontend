@@ -4,10 +4,24 @@
 "use client";
 
 import DownloadButton from "@/app/watch-movies/[title]/[id]/components/DownloadBtn";
-import { useGetWatchVideoByIdQuery } from "@/store/watchVideosApi";
-import { useParams, useRouter } from "next/navigation";
+import { useAuth } from "@/context/AuthContext";
+import {
+  getUserCountryCode,
+  getWatchVideoDetailsHref,
+  toPlayableVideoUrl,
+  useWatchVideoAccess,
+} from "@/lib/watchVideoPayment";
+import {
+  useGetWatchVideoByIdQuery,
+  useLazyGetSecureVideoStreamQuery,
+  type IEpisode,
+  type ISeason,
+} from "@/store/watchVideosApi";
+import Image from "next/image";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -17,6 +31,8 @@ import {
   FaArrowLeft,
   FaCompress,
   FaExpand,
+  FaFilm,
+  FaForwardStep,
   FaGear,
   FaLock,
   FaLockOpen,
@@ -57,35 +73,20 @@ const fmt = (s: number) => {
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 };
 
-/**
- * Cloudflare Stream:
- * https://customer-xxx.cloudflarestream.com/<id>/iframe
- *   -> https://customer-xxx.cloudflarestream.com/<id>/manifest/video.m3u8
- * Koi aur url (mp4, webm, m3u8) jaisa hai waisa use hota hai.
- */
-const toPlayableSrc = (url?: string) => {
-  if (!url) return "";
-  const clean = url.trim();
-  const cf = clean.match(
-    /^(https:\/\/[^/]+\.cloudflarestream\.com)\/([^/?#]+)\/(?:iframe|watch)/,
-  );
-  return cf ? `${cf[1]}/${cf[2]}/manifest/video.m3u8` : clean;
-};
-
-const progressKey = (id: string) => `watch-progress:${id}`;
-const readProgress = (id: string) => {
+const progressKey = (key: string) => `watch-progress:${key}`;
+const readProgress = (key: string) => {
   try {
-    return Number(localStorage.getItem(progressKey(id))) || 0;
+    return Number(localStorage.getItem(progressKey(key))) || 0;
   } catch {
     return 0;
   }
 };
-const writeProgress = (id: string, t: number | null) => {
+const writeProgress = (key: string, t: number | null) => {
   try {
-    if (t === null) localStorage.removeItem(progressKey(id));
-    else localStorage.setItem(progressKey(id), String(Math.floor(t)));
+    if (t === null) localStorage.removeItem(progressKey(key));
+    else localStorage.setItem(progressKey(key), String(Math.floor(t)));
   } catch {
-    /* storage band ho to ignore */
+    /* ignore storage failures */
   }
 };
 
@@ -118,7 +119,6 @@ const IconBtn = ({
   </button>
 );
 
-// Rotate arrow ke andar "10" wala skip button
 const SkipBtn = ({
   dir,
   onClick,
@@ -181,11 +181,216 @@ const Chip = ({
 const WatchMoviesPlayer = () => {
   const router = useRouter();
   const { id } = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
+
+  const isTrailerMode = searchParams.get("mode") === "trailer";
+  const seasonParam = Number(searchParams.get("season")) || null;
+  const episodeParam = Number(searchParams.get("episode")) || null;
+
+  const { user, loading: authLoading } = useAuth();
+  const userId =
+    user?._id ?? (user as unknown as { id?: string } | null)?.id ?? "";
+
   const {
     data: movie,
     isLoading,
     isError,
-  } = useGetWatchVideoByIdQuery(id, { skip: !id });
+    refetch: refetchVideo,
+  } = useGetWatchVideoByIdQuery(
+    { id, userId: userId || undefined, countryCode: getUserCountryCode() },
+    { skip: !id },
+  );
+
+  const {
+    isFree,
+    hasAccess,
+    isCheckingAccess,
+    isLoggedIn,
+    formattedPrice,
+    paymentLoading,
+    paymentError,
+    purchaseVideo,
+    markLocked,
+  } = useWatchVideoAccess(movie, id);
+
+  const [fetchSecureStream] = useLazyGetSecureVideoStreamQuery();
+
+  // Resolve series season & episode if applicable
+  const seriesState = useMemo(() => {
+    if (!movie || movie.videoType !== "series") {
+      return {
+        isSeries: false,
+        season: null as ISeason | null,
+        episode: null as IEpisode | null,
+        nextHref: "",
+      };
+    }
+
+    const activeSeasons = (movie.seasons ?? [])
+      .filter((s) => s.isActive !== false)
+      .sort((a, b) => a.seasonNumber - b.seasonNumber);
+
+    const flat: { season: ISeason; episode: IEpisode }[] = [];
+    for (const s of activeSeasons) {
+      const eps = (s.episodes ?? [])
+        .filter((e) => e.isActive !== false)
+        .sort((a, b) => a.episodeNumber - b.episodeNumber);
+      for (const e of eps) {
+        flat.push({ season: s, episode: e });
+      }
+    }
+
+    if (!flat.length) {
+      return {
+        isSeries: true,
+        season: null as ISeason | null,
+        episode: null as IEpisode | null,
+        nextHref: "",
+      };
+    }
+
+    let idx = 0;
+    if (seasonParam && episodeParam) {
+      const found = flat.findIndex(
+        (x) =>
+          x.season.seasonNumber === seasonParam &&
+          x.episode.episodeNumber === episodeParam,
+      );
+      if (found >= 0) idx = found;
+    } else if (seasonParam) {
+      const found = flat.findIndex(
+        (x) => x.season.seasonNumber === seasonParam,
+      );
+      if (found >= 0) idx = found;
+    }
+
+    const current = flat[idx];
+    const next = flat[idx + 1];
+    return {
+      isSeries: true,
+      season: current.season,
+      episode: current.episode,
+      nextHref: next
+        ? `/watch-movies-player/${movie._id}?season=${next.season.seasonNumber}&episode=${next.episode.episodeNumber}`
+        : "",
+    };
+  }, [movie, seasonParam, episodeParam]);
+
+  const episodeIsFree = Boolean(seriesState.episode?.isFree);
+  const canPlayMain = Boolean(
+    movie && (isFree || hasAccess || episodeIsFree),
+  );
+
+  // Secure stream resolution for main single-movie playback (mirrors Flutter _fetchSecureStreamUrl)
+  const [streamState, setStreamState] = useState<{
+    key: string;
+    url: string;
+    error: string;
+  } | null>(null);
+  const [unlockNonce, setUnlockNonce] = useState(0);
+  const [trailerEndedKey, setTrailerEndedKey] = useState("");
+
+  const playbackKey = `${id}:${isTrailerMode ? "trailer" : "main"}:${seasonParam ?? 0}:${episodeParam ?? 0}`;
+  const trailerEnded = trailerEndedKey === playbackKey;
+
+  const directEpisodeUrl =
+    seriesState.isSeries && seriesState.episode?.videoUrl
+      ? toPlayableVideoUrl(seriesState.episode.videoUrl)
+      : "";
+  const needsStreamFetch = Boolean(
+    !isTrailerMode && id && movie && canPlayMain && !directEpisodeUrl,
+  );
+  const streamKey = `${id}:${userId}:${unlockNonce}`;
+
+  useEffect(() => {
+    if (!needsStreamFetch || !movie) return;
+
+    let cancelled = false;
+    const loadStream = async () => {
+      try {
+        const res = await fetchSecureStream(
+          { videoId: id, userId: userId || undefined },
+          false,
+        ).unwrap();
+
+        if (cancelled) return;
+        const playable = toPlayableVideoUrl(
+          res.streamUrl || movie.videoUrl,
+          res.streamToken,
+        );
+        if (playable) {
+          setStreamState({ key: streamKey, url: playable, error: "" });
+        } else {
+          setStreamState({
+            key: streamKey,
+            url: "",
+            error: "This video stream is not available yet.",
+          });
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const status = (err as { status?: number })?.status;
+        if (status === 401 || status === 403) {
+          // Backend denied access -> show paywall immediately (never fall back to trailer)
+          markLocked();
+          setStreamState({ key: streamKey, url: "", error: "" });
+        } else {
+          const fallback = toPlayableVideoUrl(movie.videoUrl);
+          if (fallback) {
+            setStreamState({ key: streamKey, url: fallback, error: "" });
+          } else {
+            setStreamState({
+              key: streamKey,
+              url: "",
+              error: "Could not load video stream. Please try again.",
+            });
+          }
+        }
+      }
+    };
+
+    void loadStream();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchSecureStream, id, markLocked, movie, needsStreamFetch, streamKey, userId]);
+
+  const loadingStream = needsStreamFetch && streamState?.key !== streamKey;
+  const secureStreamUrl = directEpisodeUrl
+    ? directEpisodeUrl
+    : needsStreamFetch && streamState?.key === streamKey
+      ? streamState.url
+      : "";
+  const streamError =
+    needsStreamFetch && streamState?.key === streamKey ? streamState.error : "";
+
+  // Final playback source:
+  // - Trailer mode -> ONLY trailerUrl (open for everyone)
+  // - Main mode -> ONLY authorized main video / episode URL (NEVER silently falls back to trailerUrl!)
+  const src = isTrailerMode
+    ? toPlayableVideoUrl(movie?.trailerUrl)
+    : canPlayMain
+      ? secureStreamUrl
+      : "";
+
+  const storageId = isTrailerMode
+    ? `${id}:trailer`
+    : seriesState.isSeries && seriesState.season && seriesState.episode
+      ? `${id}:s${seriesState.season.seasonNumber}e${seriesState.episode.episodeNumber}`
+      : id;
+
+  const poster =
+    seriesState.episode?.thumbnailUrl ||
+    movie?.backdropUrl ||
+    movie?.thumbnailUrl ||
+    movie?.posterUrl ||
+    "";
+
+  const displayTitle = isTrailerMode
+    ? `${movie?.title ?? ""} — Trailer`
+    : seriesState.isSeries && seriesState.season && seriesState.episode
+      ? `${movie?.title ?? ""} • S${seriesState.season.seasonNumber} E${seriesState.episode.episodeNumber}: ${seriesState.episode.title}`
+      : (movie?.title ?? "");
 
   const boxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -226,7 +431,6 @@ const WatchMoviesPlayer = () => {
   const [quality, setQuality] = useState(-1); // -1 = Auto
   const [autoHeight, setAutoHeight] = useState(0);
 
-  // Latest state ko event handlers ke liye refs me rakho
   const showRef = useRef(show);
   const menuRef = useRef(menu);
   const lockedRef = useRef(locked);
@@ -234,18 +438,44 @@ const WatchMoviesPlayer = () => {
   menuRef.current = menu;
   lockedRef.current = locked;
 
-  // Full video (videoUrl) ho to wo, warna trailerUrl chalega
-  const raw = movie as
-    | (typeof movie & { videoUrl?: string; trailerUrl?: string })
-    | undefined;
-  const src = toPlayableSrc(raw?.videoUrl || raw?.trailerUrl);
-  const poster = raw?.backdropUrl || raw?.thumbnailUrl || raw?.posterUrl;
   const canPip =
     typeof document !== "undefined" && document.pictureInPictureEnabled;
 
   /* ------------------------------- actions -------------------------------- */
 
-  // Controls dikhao, playing me 3s baad chhupa do
+  const goBack = () => {
+    if (window.history.length > 1) {
+      router.back();
+    } else if (movie) {
+      router.push(getWatchVideoDetailsHref(movie));
+    } else {
+      router.push("/watch-movies");
+    }
+  };
+
+  const handlePurchaseUnlock = () => {
+    void purchaseVideo({
+      purchaseType: "buy",
+      onUnlocked: () => {
+        setTrailerEndedKey("");
+        void refetchVideo();
+        setUnlockNonce((n) => n + 1);
+        if (isTrailerMode && movie) {
+          const target =
+            seriesState.isSeries && seriesState.season && seriesState.episode
+              ? `/watch-movies-player/${movie._id}?season=${seriesState.season.seasonNumber}&episode=${seriesState.episode.episodeNumber}`
+              : `/watch-movies-player/${movie._id}`;
+          router.replace(target);
+        }
+      },
+    });
+  };
+
+  const switchToTrailer = () => {
+    if (!movie) return;
+    router.replace(`/watch-movies-player/${movie._id}?mode=trailer`);
+  };
+
   const wake = () => {
     setShow(true);
     clearTimeout(hideTimer.current);
@@ -258,6 +488,7 @@ const WatchMoviesPlayer = () => {
   const togglePlay = () => {
     const v = videoRef.current;
     if (!v) return;
+    setTrailerEndedKey("");
     if (v.paused) v.play().catch(() => {});
     else v.pause();
   };
@@ -278,7 +509,7 @@ const WatchMoviesPlayer = () => {
     if (!v) return;
     const next = clamp(val, 0, 1);
     v.volume = next;
-    v.muted = next === 0; // onVolumeChange state sync karta hai
+    v.muted = next === 0;
   };
 
   const toggleMute = () => {
@@ -304,7 +535,7 @@ const WatchMoviesPlayer = () => {
   };
 
   const changeQuality = (level: number) => {
-    if (hlsRef.current) hlsRef.current.currentLevel = level; // -1 = Auto
+    if (hlsRef.current) hlsRef.current.currentLevel = level;
     setQuality(level);
   };
 
@@ -326,7 +557,6 @@ const WatchMoviesPlayer = () => {
     }
   };
 
-  // Mobile: fullscreen + landscape lock (sirf supported browsers me chalega)
   const rotate = async () => {
     try {
       if (!document.fullscreenElement)
@@ -337,7 +567,7 @@ const WatchMoviesPlayer = () => {
       const landscape = o.type.startsWith("landscape");
       if (o.lock) await o.lock(landscape ? "portrait" : "landscape");
     } catch {
-      /* browser support nahi karta */
+      /* unsupported browser */
     }
   };
 
@@ -354,7 +584,6 @@ const WatchMoviesPlayer = () => {
     wake();
   };
 
-  // Screen tap zones: single tap = controls/play, double tap = seek
   const onZone = (zone: Zone, e: MouseEvent) => {
     if (lockedRef.current) {
       setShowUnlock(true);
@@ -396,7 +625,6 @@ const WatchMoviesPlayer = () => {
 
   /* ------------------------------- effects -------------------------------- */
 
-  // Page setup: scroll lock, keyboard shortcuts, fullscreen events
   useEffect(() => {
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -408,7 +636,6 @@ const WatchMoviesPlayer = () => {
 
       switch (e.key) {
         case " ":
-          // Focused button Space khud handle karta hai (double toggle se bachne ke liye)
           if (tag !== "BUTTON") {
             e.preventDefault();
             togglePlay();
@@ -452,7 +679,7 @@ const WatchMoviesPlayer = () => {
           break;
         case "Escape":
           if (menuRef.current) setMenu(false);
-          else if (!document.fullscreenElement) router.back();
+          else if (!document.fullscreenElement) goBack();
           break;
       }
       wake();
@@ -473,7 +700,6 @@ const WatchMoviesPlayer = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Video source attach karo (mp4/webm seedha, HLS ke liye hls.js)
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect */
     setFailed(false);
@@ -486,7 +712,7 @@ const WatchMoviesPlayer = () => {
     if (!v || !src) return;
 
     const start = () => {
-      v.play().catch(() => setPlaying(false)); // sound ke saath autoplay block ho sakta hai
+      v.play().catch(() => setPlaying(false));
     };
 
     let cancelled = false;
@@ -495,11 +721,9 @@ const WatchMoviesPlayer = () => {
       !src.includes(".m3u8") ||
       v.canPlayType("application/vnd.apple.mpegurl")
     ) {
-      // mp4 / webm, ya Safari jo HLS native chalata hai
       v.src = src;
       start();
     } else {
-      // Chrome, Firefox, Edge ko HLS ke liye hls.js chahiye
       void import("hls.js").then(({ default: Hls }) => {
         if (cancelled) return;
         if (!Hls.isSupported()) {
@@ -537,18 +761,179 @@ const WatchMoviesPlayer = () => {
   /* -------------------------------- render -------------------------------- */
 
   const backBtn = (
-    <IconBtn label="Back" onClick={() => router.back()} className="bg-white/10">
+    <IconBtn label="Back" onClick={goBack} className="bg-white/10">
       <FaArrowLeft size={16} />
     </IconBtn>
   );
 
-  if (isLoading || isError || !movie || !src || failed) {
+  // 1. Loading movie / auth / access / secure stream
+  const waitingForVideo =
+    isLoading ||
+    (!isTrailerMode && (authLoading || isCheckingAccess)) ||
+    (!isTrailerMode && canPlayMain && loadingStream && !src);
+
+  if (waitingForVideo) {
     return (
-      <div className="fixed inset-0 z-9999 bg-black">
+      <div className="fixed inset-0 z-9999 flex flex-col bg-[#07070c]">
+        <div className="p-4">{backBtn}</div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="size-12 animate-spin rounded-full border-4 border-white/15 border-t-[#F0983E]" />
+          <p className="text-sm font-medium text-white/75">
+            {loadingStream ? "Loading secure stream..." : "Loading..."}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Movie missing or error
+  if (isError || !movie) {
+    return (
+      <div className="fixed inset-0 z-9999 bg-[#07070c]">
         <div className="p-4">{backBtn}</div>
         <p className="absolute inset-0 grid place-items-center text-white/70">
-          {isLoading ? "Loading..." : "This video is not available."}
+          This video is not available.
         </p>
+      </div>
+    );
+  }
+
+  // 3. PAID CONTENT PAYWALL (main video / paid episode locked -> must pay, trailer stays free!)
+  if (!isTrailerMode && !canPlayMain) {
+    const hasTrailer = Boolean(movie.trailerUrl?.trim());
+    return (
+      <div className="fixed inset-0 z-9999 overflow-y-auto bg-[#07070c]">
+        {poster && (
+          <Image
+            src={poster}
+            alt={movie.title}
+            fill
+            unoptimized
+            sizes="100vw"
+            className="object-cover opacity-30 blur-sm"
+          />
+        )}
+        <div
+          aria-hidden
+          className="absolute inset-0 bg-linear-to-b from-black/80 via-[#0b0b12]/85 to-[#07070c]"
+        />
+
+        <div className="relative z-10 flex min-h-full flex-col">
+          <div className="flex items-center gap-3 p-4">
+            {backBtn}
+            <p className="min-w-0 truncate text-base font-bold text-white">
+              {movie.title}
+            </p>
+          </div>
+
+          <div className="flex flex-1 items-center justify-center px-4 py-8">
+            <div className="w-full max-w-md rounded-3xl border border-white/15 bg-[#12121c]/90 p-6 text-center shadow-2xl backdrop-blur-xl sm:p-8">
+              <div className="mx-auto grid size-16 place-items-center rounded-full bg-linear-to-br from-[#6B2D5C] to-[#F0983E] text-white shadow-[0_0_30px_rgba(240,152,62,0.35)]">
+                <FaLock size={24} />
+              </div>
+
+              <span className="mt-4 inline-flex items-center rounded-full border border-[#F0983E]/40 bg-[#F0983E]/10 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[#F0983E]">
+                Premium {seriesState.isSeries ? "Series" : "Movie"}
+              </span>
+
+              <h1 className="mt-3 text-2xl font-extrabold text-white">
+                {movie.title}
+              </h1>
+
+              {seriesState.isSeries &&
+                seriesState.season &&
+                seriesState.episode && (
+                  <p className="mt-1 text-xs font-semibold text-white/60">
+                    Season {seriesState.season.seasonNumber} • Episode{" "}
+                    {seriesState.episode.episodeNumber}:{" "}
+                    {seriesState.episode.title}
+                  </p>
+                )}
+
+              <p className="mt-3 text-sm leading-relaxed text-white/70">
+                {isLoggedIn
+                  ? `Unlock instant access to watch ${
+                      seriesState.isSeries
+                        ? "all seasons & episodes"
+                        : "the full movie"
+                    } for ${formattedPrice}.`
+                  : `Sign in and purchase for ${formattedPrice} to watch ${
+                      seriesState.isSeries
+                        ? "all seasons & episodes"
+                        : "the full movie"
+                    }.`}
+              </p>
+
+              <div className="mt-6 flex flex-col gap-3">
+                <button
+                  type="button"
+                  disabled={paymentLoading}
+                  onClick={handlePurchaseUnlock}
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-linear-to-r from-[#6B2D5C] to-[#F0983E] px-5 py-3.5 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(240,152,62,0.3)] transition hover:brightness-110 disabled:opacity-65"
+                >
+                  <FaLockOpen size={15} />
+                  {paymentLoading
+                    ? "Processing Payment..."
+                    : isLoggedIn
+                      ? `Buy Now • ${formattedPrice}`
+                      : `Sign In to Buy • ${formattedPrice}`}
+                </button>
+
+                {hasTrailer && (
+                  <button
+                    type="button"
+                    onClick={switchToTrailer}
+                    className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/8 px-5 py-3 text-sm font-bold text-white transition hover:border-[#F0983E]/60 hover:bg-white/12"
+                  >
+                    <FaFilm size={15} className="text-[#F0983E]" />
+                    Watch Free Trailer
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={goBack}
+                  className="cursor-pointer py-2 text-xs font-semibold text-white/55 transition hover:text-white"
+                >
+                  Back to Details
+                </button>
+              </div>
+
+              {paymentError && (
+                <p
+                  role="alert"
+                  className="mt-3 text-xs font-semibold text-red-400"
+                >
+                  {paymentError}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 4. Stream / trailer unavailable or fatal playback error
+  if (!src || failed || streamError) {
+    return (
+      <div className="fixed inset-0 z-9999 flex flex-col bg-black">
+        <div className="p-4">{backBtn}</div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <p className="text-white/75">
+            {streamError ||
+              (isTrailerMode
+                ? "Trailer is not available for this title."
+                : "This video is not available.")}
+          </p>
+          <button
+            type="button"
+            onClick={goBack}
+            className="cursor-pointer rounded-full border border-white/20 bg-white/10 px-5 py-2 text-xs font-bold text-white hover:bg-white/20"
+          >
+            Go Back
+          </button>
+        </div>
       </div>
     );
   }
@@ -584,6 +969,7 @@ const WatchMoviesPlayer = () => {
         playsInline
         onPlay={() => {
           setPlaying(true);
+          setTrailerEndedKey("");
           wake();
         }}
         onPause={() => {
@@ -591,8 +977,11 @@ const WatchMoviesPlayer = () => {
           setShow(true);
         }}
         onEnded={() => {
-          writeProgress(id, null);
+          writeProgress(storageId, null);
           setShow(true);
+          if (isTrailerMode && !canPlayMain) {
+            setTrailerEndedKey(playbackKey);
+          }
         }}
         onWaiting={() => setBuffering(true)}
         onPlaying={() => setBuffering(false)}
@@ -606,10 +995,9 @@ const WatchMoviesPlayer = () => {
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
           setTime(v.currentTime);
-          // Resume ke liye har ~3s me position save karo
-          if (Date.now() - lastSave.current > 3000) {
+          if (!isTrailerMode && Date.now() - lastSave.current > 3000) {
             lastSave.current = Date.now();
-            writeProgress(id, v.currentTime);
+            writeProgress(storageId, v.currentTime);
           }
         }}
         onProgress={(e) => {
@@ -626,14 +1014,15 @@ const WatchMoviesPlayer = () => {
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           setDuration(v.duration);
-          // Pichli baar jahan chhoda tha wahin se shuru karo
-          const saved = readProgress(id);
-          if (
-            saved > 5 &&
-            Number.isFinite(v.duration) &&
-            saved < v.duration - 10
-          ) {
-            v.currentTime = saved;
+          if (!isTrailerMode) {
+            const saved = readProgress(storageId);
+            if (
+              saved > 5 &&
+              Number.isFinite(v.duration) &&
+              saved < v.duration - 10
+            ) {
+              v.currentTime = saved;
+            }
           }
         }}
         className={`h-full w-full ${ASPECTS[aspect]?.cls ?? "object-contain"}`}
@@ -666,13 +1055,59 @@ const WatchMoviesPlayer = () => {
       )}
 
       {/* Buffering spinner */}
-      {buffering && (
+      {buffering && !trailerEnded && (
         <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
           <div className="size-14 animate-spin rounded-full border-4 border-white/20 border-t-[#F0983E]" />
         </div>
       )}
 
-      {/* Locked: sirf unlock button */}
+      {/* Trailer end-screen upsell for locked paid videos */}
+      {isTrailerMode && trailerEnded && !canPlayMain && (
+        <div className="absolute inset-0 z-25 flex items-center justify-center bg-black/80 px-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-3xl border border-white/15 bg-[#12121c] p-6 text-center shadow-2xl">
+            <div className="mx-auto grid size-14 place-items-center rounded-full bg-linear-to-br from-[#6B2D5C] to-[#F0983E] text-white">
+              <FaLock size={20} />
+            </div>
+            <h2 className="mt-4 text-xl font-extrabold text-white">
+              Enjoyed the trailer?
+            </h2>
+            <p className="mt-2 text-sm text-white/70">
+              Buy <span className="font-bold text-white">{movie.title}</span>{" "}
+              for {formattedPrice} to watch the full{" "}
+              {seriesState.isSeries ? "series" : "movie"}.
+            </p>
+            <div className="mt-5 flex flex-col gap-2.5">
+              <button
+                type="button"
+                disabled={paymentLoading}
+                onClick={handlePurchaseUnlock}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-linear-to-r from-[#6B2D5C] to-[#F0983E] px-5 py-3 text-sm font-extrabold text-white transition hover:brightness-110 disabled:opacity-65"
+              >
+                <FaLockOpen size={14} />
+                {paymentLoading
+                  ? "Processing..."
+                  : `Buy Full ${seriesState.isSeries ? "Series" : "Movie"} • ${formattedPrice}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const v = videoRef.current;
+                  if (v) {
+                    v.currentTime = 0;
+                    void v.play().catch(() => {});
+                  }
+                  setTrailerEndedKey("");
+                }}
+                className="w-full cursor-pointer rounded-xl border border-white/20 bg-white/8 px-5 py-2.5 text-sm font-bold text-white hover:bg-white/15"
+              >
+                Replay Trailer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Locked: unlock button */}
       {locked && (
         <button
           type="button"
@@ -686,15 +1121,60 @@ const WatchMoviesPlayer = () => {
         </button>
       )}
 
-      {/* Top: back + title + download. z-30 keeps it above the center cluster */}
+      {/* Top: back + title + trailer unlock CTA or download */}
       <div
-        className={`absolute inset-x-0 top-0 z-30 flex items-center gap-3 bg-linear-to-b from-black/80 to-transparent p-4 pb-10 ${fade}`}
+        className={`absolute inset-x-0 top-0 z-30 flex items-center gap-3 bg-linear-to-b from-black/85 to-transparent p-4 pb-10 ${fade}`}
       >
         {backBtn}
-        <h1 className="min-w-0 truncate text-lg font-bold text-white">
-          {movie.title}
-        </h1>
-        <DownloadButton movie={movie} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            {isTrailerMode && (
+              <span className="shrink-0 rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#F0983E]">
+                Trailer
+              </span>
+            )}
+            <h1 className="min-w-0 truncate text-base font-bold text-white sm:text-lg">
+              {displayTitle}
+            </h1>
+          </div>
+        </div>
+
+        {isTrailerMode && !canPlayMain ? (
+          <button
+            type="button"
+            disabled={paymentLoading}
+            onClick={handlePurchaseUnlock}
+            className="ml-auto flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-linear-to-r from-[#6B2D5C] to-[#F0983E] px-4 py-2 text-xs font-extrabold text-white shadow-lg transition hover:brightness-110 disabled:opacity-65"
+          >
+            <FaLockOpen size={12} />
+            {paymentLoading ? "Processing..." : `Buy • ${formattedPrice}`}
+          </button>
+        ) : isTrailerMode && canPlayMain ? (
+          <button
+            type="button"
+            onClick={() => {
+              const target =
+                seriesState.isSeries &&
+                seriesState.season &&
+                seriesState.episode
+                  ? `/watch-movies-player/${movie._id}?season=${seriesState.season.seasonNumber}&episode=${seriesState.episode.episodeNumber}`
+                  : `/watch-movies-player/${movie._id}`;
+              router.replace(target);
+            }}
+            className="ml-auto flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-linear-to-r from-[#6B2D5C] to-[#F0983E] px-4 py-2 text-xs font-extrabold text-white shadow-lg transition hover:brightness-110"
+          >
+            <FaPlay size={11} />
+            Watch Full {seriesState.isSeries ? "Series" : "Movie"}
+          </button>
+        ) : (
+          <DownloadButton
+            movie={movie}
+            hasAccess={canPlayMain}
+            userId={userId}
+            episodeDownloadUrl={seriesState.episode?.downloadUrl}
+            episodeVideoUrl={seriesState.episode?.videoUrl}
+          />
+        )}
       </div>
 
       {/* Center cluster (mobile) */}
@@ -789,7 +1269,7 @@ const WatchMoviesPlayer = () => {
             className="hidden md:grid"
           />
 
-          {/* Volume: hover par slider khulta hai */}
+          {/* Volume */}
           <div className="group/vol hidden items-center md:flex">
             <IconBtn label={muted ? "Unmute" : "Mute"} onClick={toggleMute}>
               <VolIcon size={18} />
@@ -811,6 +1291,17 @@ const WatchMoviesPlayer = () => {
           </span>
 
           <div className="ml-auto flex items-center gap-1 sm:gap-2">
+            {!isTrailerMode && seriesState.nextHref && (
+              <button
+                type="button"
+                onClick={() => router.replace(seriesState.nextHref)}
+                className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-linear-to-r hover:from-[#6B2D5C] hover:to-[#F0983E]"
+              >
+                <span className="hidden sm:inline">Next Ep</span>
+                <FaForwardStep size={13} />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() =>

@@ -8,6 +8,11 @@ import { FaChevronLeft, FaChevronRight, FaPlay } from "react-icons/fa";
 import ThemeBtn from "@/app/components/ThemeBtn";
 import WatchlistButton from "@/app/components/WatchlistButton";
 import { useGetWatchVideosQuery } from "@/store/watchVideosApi";
+import {
+  formatVideoDuration,
+  formatVideoPrice,
+  getWatchVideoDetailsHref,
+} from "@/lib/watchVideoPayment";
 
 /* -------------------------------------------------------------------------- */
 /*  Config                                                                    */
@@ -32,6 +37,7 @@ const ARROW =
 interface WatchVideo {
   _id: string;
   title: string;
+  videoType?: "single" | "series";
   posterUrl?: string;
   backdropUrl?: string;
   thumbnailUrl?: string;
@@ -43,6 +49,8 @@ interface WatchVideo {
   languages?: string[];
   genres?: string[];
   category?: string;
+  isFree?: boolean;
+  defaultPrice?: number;
   homeBanner?: boolean;
   isActive?: boolean;
   order?: number;
@@ -51,21 +59,15 @@ interface WatchVideo {
 interface Slide {
   id: string;
   name: string;
-  href: string; // /watch-movies-player/<id>
+  href: string; // movie or series detail page
   banner: string;
   thumb: string; // small strip image
+  badge: string;
+  isFree: boolean;
   description?: string;
   meta: string; // year • rating • duration • languages
   tags: string[];
 }
-
-// 230 -> "3h 50m"
-const formatDuration = (mins?: number) => {
-  if (!mins) return "";
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return [h && `${h}h`, m && `${m}m`].filter(Boolean).join(" ");
-};
 
 // Response [...] ya { data: [...] } dono chalega
 const toVideos = (res: unknown): WatchVideo[] => {
@@ -74,23 +76,35 @@ const toVideos = (res: unknown): WatchVideo[] => {
   return Array.isArray(inner) ? inner : [];
 };
 
-const toSlide = (v: WatchVideo): Slide => ({
-  id: v._id,
-  name: v.title,
-  href: `/watch-movies-player/${v._id}`,
-  banner: v.thumbnailUrl || v.backdropUrl || v.thumbnailUrl || "",
-  thumb: v.thumbnailUrl || v.posterUrl || v.backdropUrl || "",
-  description: v.description?.trim() || undefined,
-  meta: [
-    v.releaseDate ? new Date(v.releaseDate).getFullYear() : "",
-    v.ageRating || v.certification,
-    formatDuration(v.duration),
-    v.languages?.join(", "),
-  ]
-    .filter(Boolean)
-    .join("  •  "),
-  tags: v.genres?.length ? v.genres : v.category ? [v.category] : [],
-});
+const toSlide = (v: WatchVideo): Slide => {
+  const isFree = Boolean(v.isFree);
+  const priceLabel =
+    !isFree && (v.defaultPrice ?? 0) > 0
+      ? `PREMIUM • ${formatVideoPrice(v.defaultPrice)}`
+      : isFree
+        ? "FREE TO WATCH"
+        : "PREMIUM";
+
+  return {
+    id: v._id,
+    name: v.title,
+    href: getWatchVideoDetailsHref(v),
+    banner: v.backdropUrl || v.thumbnailUrl || v.posterUrl || "",
+    thumb: v.thumbnailUrl || v.posterUrl || v.backdropUrl || "",
+    badge: priceLabel,
+    isFree,
+    description: v.description?.trim() || undefined,
+    meta: [
+      v.releaseDate ? new Date(v.releaseDate).getFullYear() : "",
+      v.ageRating || v.certification,
+      formatVideoDuration(v.duration),
+      v.languages?.join(", "),
+    ]
+      .filter(Boolean)
+      .join("  •  "),
+    tags: v.genres?.length ? v.genres : v.category ? [v.category] : [],
+  };
+};
 
 /* -------------------------------------------------------------------------- */
 /*  Skeleton                                                                  */
@@ -150,6 +164,16 @@ const SlideInfo = ({
           : "pointer-events-none translate-y-4 opacity-0"
       }`}
     >
+      <span
+        className={`mb-3 inline-flex items-center rounded-md px-2.5 py-1 text-[11px] font-extrabold tracking-wide ${
+          slide.isFree
+            ? "bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/35"
+            : "bg-linear-to-r from-[#6B2D5C] to-[#F0983E] text-white"
+        }`}
+      >
+        {slide.badge}
+      </span>
+
       <h1 className="text-4xl font-extrabold uppercase leading-tight text-yellow-400 sm:text-5xl lg:text-6xl">
         {slide.name}
       </h1>
@@ -182,7 +206,7 @@ const SlideInfo = ({
       <div className="mt-6 flex items-center gap-3">
         <div onClick={() => router.push(slide.href)}>
           <ThemeBtn
-            text="Watch Now"
+            text={slide.isFree ? "Watch Free" : "Watch Now"}
             icon={<FaPlay className="h-3.5 w-3.5" />}
             className="max-w-xl min-w-0! cursor-pointer rounded-xl border border-blue-400/40 bg-linear-to-r from-[#6B2D5C] to-[#F0983E] px-3 py-3 text-white shadow-[0_0_20px_rgba(0,100,255,0.2)] hover:from-blue-500 hover:to-cyan-400"
           />

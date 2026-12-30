@@ -10,6 +10,10 @@ import {
   useGetWatchVideosQuery,
   type IWatchVideo,
 } from "../../../store/watchVideosApi";
+import {
+  formatVideoDuration,
+  formatVideoPrice,
+} from "@/lib/watchVideoPayment";
 
 const WatchMovies = dynamic(() => import("@app/components/WatchMovies"), {
   loading: () => <CardSkeleton />,
@@ -292,14 +296,6 @@ const filterVideos = (videos: IWatchVideo[], f: MovieFilters) =>
     )
     .sort(sorters[f.sort]);
 
-// Duration is expected in minutes.
-const formatDuration = (minutes: number) => {
-  if (!minutes) return "";
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return h ? `${h}h ${m}min` : `${m}min`;
-};
-
 const toMovie = (v: IWatchVideo): Movie => ({
   // @ts-ignore
   id: v._id,
@@ -311,9 +307,14 @@ const toMovie = (v: IWatchVideo): Movie => ({
   poster: v.posterUrl || v.thumbnailUrl,
   hoverPoster: v.backdropUrl || v.thumbnailUrl || v.posterUrl,
   badge: v.isFree ? "FREE" : "PAID",
+  subscription: v.isFree
+    ? ""
+    : v.defaultPrice > 0
+      ? `Premium • ${formatVideoPrice(v.defaultPrice)}`
+      : "Premium",
   year: v.releaseDate ? String(new Date(v.releaseDate).getFullYear()) : "",
   rating: v.ageRating || v.certification,
-  duration: formatDuration(v.duration),
+  duration: formatVideoDuration(v.duration),
   language: v.languages?.[0] ?? "",
   description: v.description,
   genres: v.genres ?? [],

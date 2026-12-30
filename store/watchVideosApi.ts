@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { fetchBaseQuery } from "@reduxjs/toolkit/query";
 import { createApi } from "@reduxjs/toolkit/query/react";
+import { getToken as getAppAuthToken } from "@/lib/auth-storage";
 
 // Interfaces
 export interface ICountryPricing {
@@ -12,13 +13,17 @@ export interface ICountryPricing {
 }
 
 export interface IEpisode {
+  _id?: string;
   episodeNumber: number;
   title: string;
   description: string;
-  videoUrl: string;
+  videoUrl: string | null;
+  downloadUrl?: string | null;
   thumbnailUrl: string;
   duration: number;
   releaseDate: string;
+  isFree?: boolean;
+  price?: number;
   isActive: boolean;
 }
 
@@ -103,8 +108,11 @@ export interface IWatchVideo {
   visibleUntil?: string | null;
   autoDeleteOnExpiry?: boolean;
 
-  videoUrl: string;
+  videoUrl: string | null;
   trailerUrl: string;
+  downloadUrl?: string | null;
+  cloudflareVideoUid?: string | null;
+  cloudflareTrailerUid?: string | null;
   seasons: ISeason[];
   totalEpisodes: number;
   thumbnailUrl: string; // horizontal poster
@@ -116,6 +124,12 @@ export interface IWatchVideo {
   isFree: boolean;
   defaultPrice: number;
   countryPricing: ICountryPricing[];
+  userPrice?: number;
+  userCurrency?: string;
+  hasPurchased?: boolean;
+  isSubscribed?: boolean;
+  canWatch?: boolean;
+  requiresSecureStream?: boolean;
   averageRating: number;
   totalRatings: number;
   viewCount: number;
@@ -168,6 +182,76 @@ export interface IVideoReviewPayload {
   reviewText: string;
 }
 
+export interface IVideoAccessResponse {
+  hasAccess: boolean;
+  reason: string;
+  purchase?: any;
+}
+
+export interface ISecureStreamResponse {
+  streamUrl: string;
+  streamToken?: string;
+  expiresAt?: string;
+  isSecured?: boolean;
+  downloadUrl?: string | null;
+  cloudflareVideoUid?: string | null;
+}
+
+export interface ICreateVideoOrderPayload {
+  videoId: string;
+  userId: string;
+  purchaseType?: "buy" | "rent";
+  countryCode?: string;
+  customerDetails: {
+    name: string;
+    email: string;
+    phone?: string;
+  };
+}
+
+export interface ICreateVideoOrderResponse {
+  success: boolean;
+  statusCode: number;
+  message: string;
+  data: {
+    purchase?: any;
+    paymentGateway?: string;
+    razorpayOrder?: {
+      orderId: string;
+      amount: number;
+      currency: string;
+      keyId: string;
+    };
+    video?: {
+      id: string;
+      title: string;
+      thumbnailUrl?: string;
+    };
+  } | null;
+}
+
+export interface IVerifyVideoPaymentPayload {
+  orderId: string;
+  paymentId: string;
+  signature: string;
+}
+
+export interface IVerifyVideoPaymentResponse {
+  success: boolean;
+  statusCode: number;
+  message: string;
+  data: {
+    purchase?: any;
+    video?: IWatchVideo;
+    paymentStatus?: string;
+    canWatch?: boolean;
+  } | null;
+}
+
+export type WatchVideoByIdArg =
+  | string
+  | { id: string; userId?: string; countryCode?: string };
+
 interface ApiResponse<T> {
   success: boolean;
   statusCode: number;
@@ -208,6 +292,7 @@ const findJwt = (value: unknown, depth = 0): string => {
 };
 
 const TOKEN_KEYS = [
+  "mm_token",
   "token",
   "accessToken",
   "authToken",
@@ -216,9 +301,12 @@ const TOKEN_KEYS = [
   "jwt",
 ];
 
-/** Looks in localStorage, sessionStorage, then readable cookies. */
+/** Looks in app auth storage (mm_token cookie), localStorage, sessionStorage, then readable cookies. */
 const getAuthToken = () => {
   if (typeof window === "undefined") return "";
+
+  const appToken = getAppAuthToken();
+  if (appToken) return appToken;
 
   for (const store of [localStorage, sessionStorage]) {
     for (const key of TOKEN_KEYS) {
@@ -263,6 +351,7 @@ export const watchVideosApi = createApi({
     "Channels",
     "WatchVideoCategories",
     "VideoPurchases",
+    "VideoAccess",
     "VideoReviews",
     "Subscriptions",
   ],
@@ -496,10 +585,23 @@ export const watchVideosApi = createApi({
       providesTags: ["WatchVideos"],
     }),
 
-    getWatchVideoById: builder.query<IWatchVideo, string>({
-      query: (id) => `/watch-videos/${id}`,
+    getWatchVideoById: builder.query<IWatchVideo, WatchVideoByIdArg>({
+      query: (arg) => {
+        if (typeof arg === "string") return `/watch-videos/${arg}`;
+        const params = new URLSearchParams();
+        if (arg.userId) params.set("userId", arg.userId);
+        if (arg.countryCode) params.set("countryCode", arg.countryCode);
+        const qs = params.toString();
+        return `/watch-videos/${arg.id}${qs ? `?${qs}` : ""}`;
+      },
       transformResponse: (response: ApiResponse<IWatchVideo>) => response.data,
-      providesTags: (result, error, id) => [{ type: "WatchVideos", id }],
+      providesTags: (result, error, arg) => {
+        const id = typeof arg === "string" ? arg : arg.id;
+        return [
+          { type: "WatchVideos", id },
+          { type: "VideoAccess", id },
+        ];
+      },
     }),
 
     createWatchVideo: builder.mutation<IWatchVideo, Partial<IWatchVideo>>({
@@ -561,10 +663,26 @@ export const watchVideosApi = createApi({
       invalidatesTags: ["WatchVideos"],
     }),
 
-    // ==================== SECURE STREAM ====================
+    // ==================== ACCESS & SECURE STREAM ====================
+
+    checkVideoAccess: builder.query<
+      IVideoAccessResponse,
+      { videoId: string; userId: string }
+    >({
+      query: ({ videoId, userId }) =>
+        `/watch-videos/${videoId}/access/${userId}`,
+      transformResponse: (response: ApiResponse<IVideoAccessResponse>) => ({
+        hasAccess: Boolean(response.data?.hasAccess),
+        reason: response.data?.reason ?? "",
+        purchase: response.data?.purchase ?? null,
+      }),
+      providesTags: (result, error, { videoId }) => [
+        { type: "VideoAccess", id: videoId },
+      ],
+    }),
 
     getSecureVideoStream: builder.query<
-      string,
+      ISecureStreamResponse,
       { videoId: string; userId?: string }
     >({
       query: ({ videoId, userId }) => ({
@@ -573,10 +691,43 @@ export const watchVideosApi = createApi({
       }),
       transformResponse: (response: ApiResponse<any>) => {
         const d = response.data;
-        return typeof d === "string"
-          ? d
-          : (d?.videoUrl ?? d?.streamUrl ?? d?.url ?? "");
+        if (typeof d === "string") {
+          return { streamUrl: d };
+        }
+        return {
+          streamUrl: d?.streamUrl ?? d?.videoUrl ?? d?.url ?? "",
+          streamToken: d?.streamToken,
+          expiresAt: d?.expiresAt,
+          isSecured: d?.isSecured,
+          downloadUrl: d?.downloadUrl ?? null,
+          cloudflareVideoUid: d?.cloudflareVideoUid ?? null,
+        };
       },
+    }),
+
+    // ==================== RAZORPAY VIDEO PAYMENTS ====================
+
+    createVideoPaymentOrder: builder.mutation<
+      ICreateVideoOrderResponse,
+      ICreateVideoOrderPayload
+    >({
+      query: ({ videoId, ...body }) => ({
+        url: `/watch-videos/${videoId}/payment/create-order`,
+        method: "POST",
+        body,
+      }),
+    }),
+
+    verifyVideoPayment: builder.mutation<
+      IVerifyVideoPaymentResponse,
+      IVerifyVideoPaymentPayload
+    >({
+      query: (body) => ({
+        url: "/watch-videos/payment/verify",
+        method: "POST",
+        body,
+      }),
+      invalidatesTags: ["WatchVideos", "VideoPurchases", "VideoAccess"],
     }),
 
     // ==================== PURCHASES ====================
@@ -634,9 +785,13 @@ export const {
   useAddSeasonMutation,
   useAddEpisodeMutation,
 
-  // Secure stream
+  // Access & Secure stream
+  useCheckVideoAccessQuery,
+  useLazyCheckVideoAccessQuery,
   useLazyGetSecureVideoStreamQuery,
 
-  // Purchases
+  // Payments & Purchases
+  useCreateVideoPaymentOrderMutation,
+  useVerifyVideoPaymentMutation,
   useGetVideoPurchasesQuery,
 } = watchVideosApi;

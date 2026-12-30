@@ -3,9 +3,9 @@ import TopSlider from "./components/TopSlider";
 import MoviesList from "./components/MoviesList";
 
 export const metadata: Metadata = {
-  title: "Movie Mart | Film Trade",
+  title: "Movie Mart | Watch Movies",
   description:
-    "Explore film trading, movie distribution, and industry opportunities.",
+    "Watch free and premium movies, web series, and trailers on Movie Mart.",
 };
 
 const WatchMoviesPage = () => {

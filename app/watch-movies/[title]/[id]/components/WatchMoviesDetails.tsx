@@ -4,6 +4,10 @@
 
 import { LOGIN_PATH, useIsLoggedIn } from "@/lib/auth";
 import { useAuth } from "@/context/AuthContext";
+import {
+  formatVideoDuration,
+  getUserCountryCode,
+} from "@/lib/watchVideoPayment";
 import Image from "next/image";
 import {
   getVisitorId,
@@ -59,14 +63,6 @@ const compact = (n: number) => {
   if (n >= 1_000_000) return `${trim(n / 1_000_000)}M`;
   if (n >= 1_000) return `${trim(n / 1_000)}K`;
   return String(n);
-};
-
-/** 150 -> "2h 30 min", 45 -> "45 min" (duration is in minutes) */
-const formatDuration = (minutes: number) => {
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (!h) return `${m} min`;
-  return m ? `${h}h ${m} min` : `${h}h`;
 };
 
 /** ISO date -> "10 Dec 2026" */
@@ -183,12 +179,15 @@ const ReviewCard = ({ review }: { review: IVideoReview }) => {
 
 const WatchMoviesDetails = () => {
   const { id } = useParams<{ id: string }>();
-  const { data: movie } = useGetWatchVideoByIdQuery(id, { skip: !id });
 
   // Save, Subscribe and Write a review: login required
   const isLoggedIn = useIsLoggedIn();
   const { user } = useAuth();
   const userId: string = user?._id ?? (user as any)?.id ?? "";
+  const { data: movie } = useGetWatchVideoByIdQuery(
+    { id, userId: userId || undefined, countryCode: getUserCountryCode() },
+    { skip: !id },
+  );
   const [message, setMessage] = useState("");
   const item = { itemType: "watch-video" as const, itemId: id };
   const { data: saved = false } = useCheckWatchlistQuery(item, {
@@ -415,10 +414,12 @@ const WatchMoviesDetails = () => {
                 </span>
               )}
               {!Number.isNaN(year) && <span>{year}</span>}
-              <span className="flex items-center gap-1.5">
-                <HiClock size={18} className="text-[#F0983E]" />
-                {formatDuration(movie.duration)}
-              </span>
+              {formatVideoDuration(movie.duration) && (
+                <span className="flex items-center gap-1.5">
+                  <HiClock size={18} className="text-[#F0983E]" />
+                  {formatVideoDuration(movie.duration)}
+                </span>
+              )}
               <span>{movie.languages.join(", ")}</span>
             </div>
 

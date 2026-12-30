@@ -1,9 +1,15 @@
 "use client";
 
+import { useAuth } from "@/context/AuthContext";
+import {
+  formatVideoDuration,
+  getUserCountryCode,
+  useWatchVideoAccess,
+} from "@/lib/watchVideoPayment";
 import { useGetWatchVideoByIdQuery } from "@/store/watchVideosApi";
 import Image from "next/image";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import {
   HiBookmark,
@@ -23,7 +29,8 @@ interface Episode {
   duration: string;
   description: string;
   thumbnail?: string;
-  free: boolean;
+  unlocked: boolean;
+  isFree: boolean;
   href: string;
 }
 
@@ -38,15 +45,6 @@ const compact = (n: number) => {
   if (n >= 1_000_000) return `${trim(n / 1_000_000)}M`;
   if (n >= 1_000) return `${trim(n / 1_000)}K`;
   return String(n);
-};
-
-/** Episode duration is in minutes: 42 -> "42 min", 75 -> "1h 15 min" */
-const formatDuration = (minutes: number) => {
-  if (!minutes) return "";
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (!h) return `${m} min`;
-  return m ? `${h}h ${m} min` : `${h}h`;
 };
 
 const Heading = ({
@@ -94,60 +92,88 @@ const ActionBtn = ({
   </button>
 );
 
-const EpisodeRow = ({ episode }: { episode: Episode }) => {
+const EpisodeRow = ({
+  episode,
+  priceLabel,
+  onLockedClick,
+}: {
+  episode: Episode;
+  priceLabel: string;
+  onLockedClick: (href: string) => void;
+}) => {
   const [failed, setFailed] = useState(false);
   const showImage = episode.thumbnail && !failed;
 
+  const content = (
+    <>
+      <span className="relative block aspect-video w-36 shrink-0 overflow-hidden rounded-xl bg-linear-to-br from-[#6B2D5C]/60 via-[#1a1b24] to-[#F0983E]/30 sm:w-52">
+        {showImage && (
+          <Image
+            src={episode.thumbnail as string}
+            alt=""
+            fill
+            unoptimized
+            sizes="208px"
+            className="object-cover transition-transform duration-500 group-hover:scale-105"
+            onError={() => setFailed(true)}
+          />
+        )}
+        <span className="absolute inset-0 grid place-items-center bg-black/25 transition group-hover:bg-black/40">
+          <span className="grid size-10 place-items-center rounded-full bg-black/60 text-white backdrop-blur-sm transition group-hover:bg-linear-to-r group-hover:from-[#6B2D5C] group-hover:to-[#F0983E]">
+            {episode.unlocked ? <HiPlay size={20} /> : <HiLockClosed size={18} />}
+          </span>
+        </span>
+      </span>
+
+      <span className="min-w-0 flex-1 text-left">
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="text-sm font-bold text-white md:text-base">
+            {episode.number}. {episode.title}
+          </span>
+          {episode.isFree ? (
+            <span className="rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+              Free
+            </span>
+          ) : episode.unlocked ? (
+            <span className="rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+              Unlocked
+            </span>
+          ) : (
+            <span className="flex items-center gap-1 rounded bg-linear-to-r from-[#6B2D5C] to-[#F0983E] px-1.5 py-0.5 text-[10px] font-bold text-white">
+              <HiLockClosed size={10} /> Unlock • {priceLabel}
+            </span>
+          )}
+        </span>
+        {episode.duration && (
+          <span className="mt-1 flex items-center gap-1 text-xs text-white/50">
+            <HiClock size={13} /> {episode.duration}
+          </span>
+        )}
+        <span className="mt-2 line-clamp-2 block text-xs leading-relaxed text-white/65 md:text-sm">
+          {episode.description}
+        </span>
+      </span>
+    </>
+  );
+
+  const rowClass =
+    "group flex w-full cursor-pointer gap-3 rounded-2xl border border-white/10 bg-white/4 p-3 transition duration-300 hover:border-[#F0983E]/50 hover:bg-white/6 md:gap-4 md:p-4";
+
   return (
     <li>
-      <Link
-        href={episode.href}
-        className="group flex gap-3 rounded-2xl border border-white/10 bg-white/4 p-3 transition duration-300 hover:border-[#F0983E]/50 hover:bg-white/6 md:gap-4 md:p-4"
-      >
-        <span className="relative block aspect-video w-36 shrink-0 overflow-hidden rounded-xl bg-linear-to-br from-[#6B2D5C]/60 via-[#1a1b24] to-[#F0983E]/30 sm:w-52">
-          {showImage && (
-            <Image
-              src={episode.thumbnail as string}
-              alt=""
-              fill
-              unoptimized
-              sizes="208px"
-              className="object-cover transition-transform duration-500 group-hover:scale-105"
-              onError={() => setFailed(true)}
-            />
-          )}
-          <span className="absolute inset-0 grid place-items-center bg-black/25 transition group-hover:bg-black/40">
-            <span className="grid size-10 place-items-center rounded-full bg-black/60 text-white backdrop-blur-sm transition group-hover:bg-linear-to-r group-hover:from-[#6B2D5C] group-hover:to-[#F0983E]">
-              {episode.free ? <HiPlay size={20} /> : <HiLockClosed size={18} />}
-            </span>
-          </span>
-        </span>
-
-        <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-sm font-bold text-white md:text-base">
-              {episode.number}. {episode.title}
-            </span>
-            {episode.free ? (
-              <span className="rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                Free
-              </span>
-            ) : (
-              <span className="flex items-center gap-1 rounded bg-linear-to-r from-[#6B2D5C] to-[#F0983E] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                <HiLockClosed size={10} /> Premium
-              </span>
-            )}
-          </span>
-          {episode.duration && (
-            <span className="mt-1 flex items-center gap-1 text-xs text-white/50">
-              <HiClock size={13} /> {episode.duration}
-            </span>
-          )}
-          <span className="mt-2 line-clamp-2 block text-xs leading-relaxed text-white/65 md:text-sm">
-            {episode.description}
-          </span>
-        </span>
-      </Link>
+      {episode.unlocked ? (
+        <Link href={episode.href} className={rowClass}>
+          {content}
+        </Link>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onLockedClick(episode.href)}
+          className={rowClass}
+        >
+          {content}
+        </button>
+      )}
     </li>
   );
 };
@@ -190,8 +216,21 @@ const PersonPill = ({ person }: { person: Person }) => {
 };
 
 const SeriesDetails = () => {
+  const router = useRouter();
   const { id } = useParams<{ id: string }>();
-  const { data: movie } = useGetWatchVideoByIdQuery(id, { skip: !id });
+  const { user } = useAuth();
+  const userId =
+    user?._id ?? (user as unknown as { id?: string } | null)?.id ?? "";
+
+  const { data: movie, refetch } = useGetWatchVideoByIdQuery(
+    { id, userId: userId || undefined, countryCode: getUserCountryCode() },
+    { skip: !id },
+  );
+
+  const { hasAccess, formattedPrice, purchaseVideo } = useWatchVideoAccess(
+    movie,
+    id,
+  );
 
   const [picked, setPicked] = useState<number | null>(null);
   const [vote, setVote] = useState<"like" | "dislike" | null>(null);
@@ -210,16 +249,30 @@ const SeriesDetails = () => {
     ? (season.episodes ?? [])
         .filter((e) => e.isActive !== false)
         .sort((a, b) => a.episodeNumber - b.episodeNumber)
-        .map((e) => ({
-          number: e.episodeNumber,
-          title: e.title,
-          duration: formatDuration(e.duration),
-          description: e.description,
-          thumbnail: e.thumbnailUrl || movie.backdropUrl || movie.thumbnailUrl,
-          free: movie.isFree, // API has no per-episode price yet
-          href: `/watch-movies-player/${movie._id}?season=${season.seasonNumber}&episode=${e.episodeNumber}`,
-        }))
+        .map((e) => {
+          const epIsFree = Boolean(movie.isFree || e.isFree);
+          return {
+            number: e.episodeNumber,
+            title: e.title,
+            duration: formatVideoDuration(e.duration),
+            description: e.description,
+            thumbnail: e.thumbnailUrl || movie.backdropUrl || movie.thumbnailUrl,
+            isFree: epIsFree,
+            unlocked: epIsFree || hasAccess,
+            href: `/watch-movies-player/${movie._id}?season=${season.seasonNumber}&episode=${e.episodeNumber}`,
+          };
+        })
     : [];
+
+  const handleLockedEpisode = (href: string) => {
+    void purchaseVideo({
+      purchaseType: "buy",
+      onUnlocked: () => {
+        void refetch();
+        router.push(href);
+      },
+    });
+  };
 
   const cast: Person[] = (movie.cast ?? []).map((c) => ({
     name: c.name,
@@ -342,6 +395,8 @@ const SeriesDetails = () => {
                 <EpisodeRow
                   key={`${season?.seasonNumber}-${ep.number}`}
                   episode={ep}
+                  priceLabel={formattedPrice}
+                  onLockedClick={handleLockedEpisode}
                 />
               ))}
             </ul>
