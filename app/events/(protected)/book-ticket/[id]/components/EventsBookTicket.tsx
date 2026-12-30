@@ -678,8 +678,11 @@ const BookingForm = ({
     event.dates.length === 1 ? event.dates[0] : "",
   );
   const [typeId, setTypeId] = useState("");
+  const participationOptions = event.tags.length
+    ? event.tags
+    : event.participationTypes;
   const [participation, setParticipation] = useState(
-    event.participationTypes.length === 1 ? event.participationTypes[0] : "",
+    participationOptions.length === 1 ? participationOptions[0] : "",
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -1113,7 +1116,7 @@ const BookingForm = ({
                 aria-label="Participation type"
                 className="flex flex-wrap gap-2"
               >
-                {event.tags.map((p) => {
+                {participationOptions.map((p) => {
                   const active = participation === p;
                   return (
                     <button
